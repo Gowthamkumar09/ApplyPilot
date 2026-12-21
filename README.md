@@ -1,3 +1,5 @@
+> ✅ **Current version** — main resume/job platform. Older versions: [resume-agent](https://github.com/Gowthamkumar09/resume-agent) (CLI), [ai-resume-architect](https://github.com/Gowthamkumar09/ai-resume-architect) (RepoForge-generated template).
+
 # ApplyPilot AI 🚀
 ### AI-Powered Resume Intelligence & Job Matching Platform
 
