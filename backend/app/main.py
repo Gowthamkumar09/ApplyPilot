@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from . import llm, parsing, scoring
+from . import application_kit, llm, parsing, scoring
 from .auth import require_auth, router as auth_router
 from .config import settings
 from .db import Application, AuditLog, Document, Job, Profile, Resume, SessionLocal, get_db, init_db
@@ -372,6 +372,85 @@ def export_csv(db: Session = Depends(get_db)):
     buf.seek(0)
     return StreamingResponse(iter([buf.getvalue()]), media_type="text/csv",
                              headers={"Content-Disposition": "attachment; filename=applications.csv"})
+
+
+# ---------- application kit (merged from archived resume-agent) ----------
+class KitIn(BaseModel):
+    job_id: int | None = None
+    job_description: str = Field("", max_length=20000)
+    resume_text: str = Field("", max_length=30000)
+    parts: list[str] | None = None  # subset of tailor / cover_letter / interview
+
+
+@app.post("/api/application-kit")
+def create_application_kit(body: KitIn, db: Session = Depends(get_db)):
+    """Tailored resume + cover letter + interview prep for one job.
+
+    Resume defaults to the uploaded resume; the job description defaults to
+    the stored job (job_id). If that job is already tracked, the kit is saved
+    as documents on the application (replacing any previous kit)."""
+    if body.parts is not None and (not body.parts or any(p not in application_kit.PARTS for p in body.parts)):
+        raise HTTPException(422, f"parts must be a non-empty subset of: {', '.join(application_kit.PARTS)}")
+    job = None
+    jd = body.job_description.strip()
+    if body.job_id is not None:
+        job = db.get(Job, body.job_id)
+        if not job:
+            raise HTTPException(404, "Job not found.")
+        if not jd:
+            jd = f"{job.title} at {job.company} ({job.location})\n\n{job.description}".strip()
+    if not jd:
+        raise HTTPException(422, "Provide a job_description or a job_id with a description.")
+    resume_text = body.resume_text.strip()
+    if not resume_text:
+        r = db.scalars(select(Resume)).first()
+        resume_text = r.text.strip() if r else ""
+    if not resume_text:
+        raise HTTPException(422, "Upload your resume first, or provide resume_text.")
+    if not llm.available():
+        raise HTTPException(503, "Application Kit needs an LLM: set LLM_API_KEY on the server. "
+                                 "There is no template fallback for tailoring or interview prep.")
+    try:
+        kit = application_kit.generate_kit(resume_text, jd, body.parts)
+    except Exception as e:
+        log.error("application kit failed: %s", e)
+        raise HTTPException(502, "The AI model could not generate the application kit. Try again.")
+    kit["saved"] = False
+    if job is not None:
+        a = db.scalar(select(Application).where(Application.job_id == job.id))
+        if a:
+            kinds = {"tailored_resume": kit.get("tailored_resume"),
+                     "cover_letter": kit.get("cover_letter"),
+                     "interview_prep": kit.get("interview_prep")}
+            for kind, content in kinds.items():
+                if content is None:
+                    continue
+                db.query(Document).filter(Document.application_id == a.id, Document.kind == kind).delete()
+                db.add(Document(application_id=a.id, kind=kind, content=content, generated_by="ai"))
+            db.commit()
+            kit["saved"] = True
+            kit["application_id"] = a.id
+    audit(db, "application_kit_generated", job_id=job.id if job else None, saved=kit["saved"])
+    kit["notice"] = "AI-generated from your resume and the job description. Review every claim before sending."
+    return kit
+
+
+class DocxIn(BaseModel):
+    markdown: str = Field(..., min_length=1, max_length=60000)
+    filename: str = Field("document", max_length=100)
+
+
+@app.post("/api/application-kit/export.docx")
+def export_kit_docx(body: DocxIn):
+    """Download any kit part (or other markdown) as a .docx file."""
+    if not body.markdown.strip():
+        raise HTTPException(422, "Nothing to export: markdown is empty.")
+    name = re.sub(r"[^\w\- ]", "_", body.filename).strip() or "document"
+    data = application_kit.md_to_docx_bytes(body.markdown)
+    return StreamingResponse(
+        io.BytesIO(data),
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={"Content-Disposition": f'attachment; filename="{name}.docx"'})
 
 
 # ---------- dashboard ----------

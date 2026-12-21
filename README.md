@@ -46,6 +46,23 @@ Organize your job search through an application tracking system.
 - Export application data to CSV.
 - Maintain an application activity history.
 
+### Application Kit (merged from resume-agent)
+For one chosen job, generate a full application kit from your uploaded resume:
+
+- **Resume Tailor** — reorders/rewords your resume for that job's keywords (only where they truthfully apply) and lists a "Gaps to address" note instead of inventing experience.
+- **Cover Letter Writer** — a 250–350 word letter based on the tailored resume, referencing real projects/skills only.
+- **Interview Coach** — likely technical questions with answer hints, behavioral talking points from your resume, questions to ask, and a study plan for the gaps.
+- **DOCX export** — download any part as a `.docx` file.
+
+```text
+POST /api/application-kit              {"job_id": 1}  (or {"job_description": "...", "resume_text": "..."})
+POST /api/application-kit/export.docx  {"markdown": "...", "filename": "tailored_resume"}
+```
+
+If the job is already tracked, the kit is saved as documents on that application. Requires `LLM_API_KEY` (no template fallback for tailoring/interview prep); the endpoints sit behind the same sign-in gate as the rest of the API.
+
+> Merged 21 Dec 2026 from the archived [resume-agent](https://github.com/Gowthamkumar09/resume-agent) CLI (repo consolidation Phase 2). Honest implementation note: resume-agent ran these agents on CrewAI with a Serper web-search tool. CrewAI is heavy and needs extra keys, so the same three agents (role, goal, task wording, tailor → cover letter / interview prep order) run here as equivalent sequential agents on ApplyPilot's existing Groq LLM layer. The one capability not ported is web search: the interview coach's company/role overview is based only on the job description you provide, not live web results. Always review AI-generated resumes and cover letters before sending.
+
 ### AI Career Assistant
 An interactive career assistant designed to help with:
 - Resume reviews
